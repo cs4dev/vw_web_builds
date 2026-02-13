@@ -1550,10 +1550,13 @@ export class VaultComponent<C extends CipherViewLike> implements OnInit, OnDestr
     this.refresh();
   }
 
-  protected deleteCipherWithServer(id: string, userId: UserId, permanent: boolean) {
-    return permanent
-      ? this.cipherService.deleteWithServer(id, userId)
-      : this.cipherService.softDeleteWithServer(id, userId);
+  protected async deleteCipherWithServer(id: string, userId: UserId, permanent: boolean) {
+    if (permanent) {
+      await this.cipherService.deleteWithServer(id, userId);
+    } else {
+      await this.cipherService.softDeleteWithServer(id, userId);
+    }
+    await this.cipherService.sendExposedReport();
   }
 
   protected async repromptCipher(ciphers: C[]) {

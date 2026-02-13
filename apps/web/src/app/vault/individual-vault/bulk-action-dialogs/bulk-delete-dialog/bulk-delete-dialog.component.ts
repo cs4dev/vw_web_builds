@@ -145,15 +145,17 @@ export class BulkDeleteDialogComponent {
     } else {
       await this.cipherService.softDeleteManyWithServer(this.cipherIds, activeUserId, asAdmin);
     }
+    await this.cipherService.sendExposedReport();
   }
 
   private async deleteCiphersAdmin(ciphers: string[]): Promise<any> {
     const deleteRequest = new CipherBulkDeleteRequest(ciphers, this.organization.id);
     if (this.permanent) {
-      return await this.apiService.deleteManyCiphersAdmin(deleteRequest);
+      await this.apiService.deleteManyCiphersAdmin(deleteRequest);
     } else {
-      return await this.apiService.putDeleteManyCiphersAdmin(deleteRequest);
+      await this.apiService.putDeleteManyCiphersAdmin(deleteRequest);
     }
+    await this.cipherService.sendExposedReport();
   }
 
   private async deleteCollections(): Promise<any> {

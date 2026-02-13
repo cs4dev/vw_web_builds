@@ -20,6 +20,8 @@ import { KeyService } from "@bitwarden/key-management";
 import { CipherListView } from "@bitwarden/sdk-internal";
 
 import { ApiService } from "../../abstractions/api.service";
+import { AuditService } from "../../abstractions/audit.service";
+import { OrganizationService } from "../../admin-console/abstractions/organization/organization.service.abstraction";
 import { AccountService } from "../../auth/abstractions/account.service";
 import { AutofillSettingsServiceAbstraction } from "../../autofill/services/autofill-settings.service";
 import { DomainSettingsService } from "../../autofill/services/domain-settings.service";
@@ -38,6 +40,7 @@ import Domain from "../../platform/models/domain/domain-base";
 import { EncArrayBuffer } from "../../platform/models/domain/enc-array-buffer";
 import { SymmetricCryptoKey } from "../../platform/models/domain/symmetric-crypto-key";
 import { StateProvider } from "../../platform/state";
+import { PasswordStrengthServiceAbstraction } from "../../tools/password-strength";
 import { CipherId, CollectionId, OrganizationId, UserId } from "../../types/guid";
 import { OrgKey, UserKey } from "../../types/key";
 import { filterOutNullish, perUserCache$ } from "../../vault/utils/observable-utilities";
@@ -109,6 +112,7 @@ export class CipherService implements CipherServiceAbstraction {
     private keyService: KeyService,
     private domainSettingsService: DomainSettingsService,
     private apiService: ApiService,
+    private auditService: AuditService,
     private i18nService: I18nService,
     private searchService: SearchService,
     private autofillSettingsService: AutofillSettingsServiceAbstraction,
@@ -120,6 +124,8 @@ export class CipherService implements CipherServiceAbstraction {
     private logService: LogService,
     private cipherEncryptionService: CipherEncryptionService,
     private messageSender: MessageSender,
+    private organizationService: OrganizationService,
+    private passwordStrengthService: PasswordStrengthServiceAbstraction,
   ) {}
 
   localData$(userId: UserId): Observable<Record<CipherId, LocalData>> {
@@ -1102,7 +1108,7 @@ export class CipherService implements CipherServiceAbstraction {
   async saveAttachmentRawWithServer(
     cipher: Cipher,
     filename: string,
-    data: Uint8Array,
+    data: ArrayBuffer,
     userId: UserId,
     admin = false,
   ): Promise<Cipher> {
@@ -1150,6 +1156,7 @@ export class CipherService implements CipherServiceAbstraction {
     // the user still has Can Manage access to the item after updating.
     if (response.unavailable) {
       await this.delete(cipher.id, userId);
+
       return;
     }
     const data = new CipherData(response.cipher);
@@ -1821,7 +1828,7 @@ export class CipherService implements CipherServiceAbstraction {
 
     const fd = new FormData();
     try {
-      const blob = new Blob([encData.buffer], { type: "application/octet-stream" });
+      const blob = new Blob([new Uint8Array(encData.buffer)], { type: "application/octet-stream" });
       fd.append("key", dataEncKey[1].encryptedString);
       fd.append("data", blob, encFileName.encryptedString);
       fd.append("lastKnownRevisionDate", lastKnownRevisionDate.toISOString());
@@ -2304,5 +2311,225 @@ export class CipherService implements CipherServiceAbstraction {
     }
 
     return Promise.resolve(c);
+  }
+
+  private async isPasswordExposed(cipher: CipherView): Promise<boolean> {
+    if (cipher.type !== CipherType.Login || !cipher.login?.password) {
+      return false;
+    }
+
+    try {
+      const exposedCount = await this.auditService.passwordLeaked(cipher.login.password);
+      return exposedCount > 0;
+    } catch (error) {
+      this.logService.error("Failed to check password exposure:", error);
+      return false;
+    }
+  }
+
+  private isPasswordWeak(cipher: CipherView): boolean {
+    if (cipher.type !== CipherType.Login || !cipher.login?.password) {
+      return false;
+    }
+
+    const password = cipher.login.password;
+    const username = cipher.login.username;
+
+    // Extract user inputs from username for better strength analysis
+    let userInputs: string[] = [];
+    if (username) {
+      const atPosition = username.indexOf("@");
+      const base = atPosition > -1 ? username.substring(0, atPosition) : username;
+      userInputs = base
+        .trim()
+        .toLowerCase()
+        .split(/[^A-Za-z0-9]/)
+        .filter((i) => i.length >= 3);
+    }
+
+    const result = this.passwordStrengthService.getPasswordStrength(
+      password,
+      null,
+      userInputs.length > 0 ? userInputs : null,
+    );
+
+    // Password is weak if score <= 2
+    return result != null && result.score <= 2;
+  }
+
+  async sendExposedReport(): Promise<void> {
+    try {
+      this.logService.info("Sending password health report");
+      const activeAccount = await firstValueFrom(this.accountService.activeAccount$);
+      if (!activeAccount?.id) {
+        this.logService.info("No active account");
+        return;
+      }
+
+      const orgs = await firstValueFrom(this.organizationService.organizations$(activeAccount.id));
+      if (orgs.length === 0) {
+        this.logService.info("No organizations");
+        return;
+      }
+
+      const orgId = orgs[0].id as OrganizationId;
+
+      // Calculate all metrics in parallel
+      const [exposedByOrg, weakByOrg, reusedByOrg] = await Promise.all([
+        this.calculateExposedCount(activeAccount.id, orgId),
+        this.calculateWeakCount(activeAccount.id, orgId),
+        this.calculateReusedCount(activeAccount.id, orgId),
+      ]);
+
+      const formatMetric = (byOrg: Map<string | null, number>) => {
+        const totalCount = Array.from(byOrg.values()).reduce((sum, count) => sum + count, 0);
+        const me = byOrg.get(null) || 0;
+        const orgMap = new Map(byOrg);
+        orgMap.delete(null);
+        let orgData = Object.fromEntries(orgMap);
+
+        // If orgMap is empty, get first organization and set count to 0
+        if (Object.keys(orgData).length === 0 && orgs.length > 0) {
+          orgData = { [orgs[0].id]: 0 };
+        }
+
+        return { totalCount, org: orgData, me };
+      };
+
+      const exposedMetric = formatMetric(exposedByOrg);
+
+      const reportData = {
+        totalCount: exposedMetric.totalCount,
+        userId: activeAccount.id,
+        org: exposedMetric.org,
+        me: exposedMetric.me,
+        weak: formatMetric(weakByOrg),
+        reused: formatMetric(reusedByOrg),
+      };
+
+      await this.apiService.send("POST", "/exposed", reportData, false, false, "/custom");
+    } catch (error) {
+      this.logService.error("Failed to send password health report:", error);
+    }
+  }
+
+  private async calculateExposedCount(
+    userId: UserId,
+    orgId: OrganizationId,
+  ): Promise<Map<string | null, number>> {
+    const orgCiphers = await this.getAllFromApiForOrganization(orgId);
+    const meCiphers = (await this.getDecryptedCiphers(userId)).filter(
+      (ciph) => ciph.organizationId == null,
+    );
+    const allCiphers = [...orgCiphers, ...meCiphers];
+    this.logService.info(
+      `Exposed check: ${allCiphers.length} total ciphers, ${meCiphers.length} personal`,
+    );
+    const exposedByOrg = new Map<string | null, number>();
+    const promises: Promise<void>[] = [];
+    allCiphers.forEach((ciph) => {
+      const { type, login, isDeleted, edit, viewPassword, organizationId } = ciph;
+      if (
+        type !== CipherType.Login ||
+        login.password == null ||
+        login.password === "" ||
+        isDeleted ||
+        (!organizationId && !edit) ||
+        !viewPassword
+      ) {
+        return;
+      }
+      const promise = this.isPasswordExposed(ciph).then((result: boolean) => {
+        if (result) {
+          const orgId = organizationId || null;
+          exposedByOrg.set(orgId, (exposedByOrg.get(orgId) || 0) + 1);
+        }
+      });
+      promises.push(promise);
+    });
+
+    await Promise.all(promises);
+    return exposedByOrg;
+  }
+
+  private async calculateWeakCount(
+    userId: UserId,
+    orgId: OrganizationId,
+  ): Promise<Map<string | null, number>> {
+    const orgCiphers = await this.getAllFromApiForOrganization(orgId);
+    const meCiphers = (await this.getDecryptedCiphers(userId)).filter(
+      (ciph) => ciph.organizationId == null,
+    );
+    const allCiphers = [...orgCiphers, ...meCiphers];
+
+    const weakByOrg = new Map<string | null, number>();
+
+    allCiphers.forEach((ciph) => {
+      const { type, login, isDeleted, edit, viewPassword, organizationId } = ciph;
+      if (
+        type !== CipherType.Login ||
+        login.password == null ||
+        login.password === "" ||
+        isDeleted ||
+        (!organizationId && !edit) ||
+        !viewPassword
+      ) {
+        return;
+      }
+
+      if (this.isPasswordWeak(ciph)) {
+        const orgKey = organizationId || null;
+        weakByOrg.set(orgKey, (weakByOrg.get(orgKey) || 0) + 1);
+      }
+    });
+
+    return weakByOrg;
+  }
+
+  private async calculateReusedCount(
+    userId: UserId,
+    orgId: OrganizationId,
+  ): Promise<Map<string | null, number>> {
+    const orgCiphers = await this.getAllFromApiForOrganization(orgId);
+    const meCiphers = (await this.getDecryptedCiphers(userId)).filter(
+      (ciph) => ciph.organizationId == null,
+    );
+    const allCiphers = [...orgCiphers, ...meCiphers];
+
+    // Build password use count map
+    const passwordUseMap = new Map<string, number>();
+    const ciphersWithPasswords: CipherView[] = [];
+
+    allCiphers.forEach((ciph) => {
+      const { type, login, isDeleted, edit, viewPassword, organizationId } = ciph;
+      if (
+        type !== CipherType.Login ||
+        login.password == null ||
+        login.password === "" ||
+        isDeleted ||
+        (!organizationId && !edit) ||
+        !viewPassword
+      ) {
+        return;
+      }
+
+      ciphersWithPasswords.push(ciph);
+      if (passwordUseMap.has(login.password)) {
+        passwordUseMap.set(login.password, passwordUseMap.get(login.password) + 1);
+      } else {
+        passwordUseMap.set(login.password, 1);
+      }
+    });
+
+    // Count reused passwords by org
+    const reusedByOrg = new Map<string | null, number>();
+    ciphersWithPasswords.forEach((ciph) => {
+      if (passwordUseMap.get(ciph.login.password) > 1) {
+        const orgKey = ciph.organizationId || null;
+        reusedByOrg.set(orgKey, (reusedByOrg.get(orgKey) || 0) + 1);
+      }
+    });
+
+    return reusedByOrg;
   }
 }

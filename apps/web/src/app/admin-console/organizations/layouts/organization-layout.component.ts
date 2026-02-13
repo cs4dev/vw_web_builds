@@ -3,7 +3,15 @@
 import { CommonModule } from "@angular/common";
 import { Component, OnInit } from "@angular/core";
 import { ActivatedRoute, RouterModule } from "@angular/router";
-import { combineLatest, filter, map, Observable, switchMap, withLatestFrom } from "rxjs";
+import {
+  combineLatest,
+  filter,
+  map,
+  Observable,
+  shareReplay,
+  switchMap,
+  withLatestFrom,
+} from "rxjs";
 
 import { JslibModule } from "@bitwarden/angular/jslib.module";
 import { AdminConsoleLogo } from "@bitwarden/assets/svg";
@@ -111,7 +119,14 @@ export class OrganizationLayoutComponent implements OnInit {
 
     this.hideNewOrgButton$ = this.accountService.activeAccount$.pipe(
       getUserId,
-      switchMap((userId) => this.policyService.policyAppliesToUser$(PolicyType.SingleOrg, userId)),
+      switchMap((userId) =>
+        combineLatest([
+          this.policyService.policyAppliesToUser$(PolicyType.SingleOrg, userId),
+          this.organizationService.hasOrganizations(userId),
+        ]),
+      ),
+      map(([hasSingleOrgPolicy, hasOrganizations]) => hasSingleOrgPolicy || hasOrganizations),
+      shareReplay({ refCount: true, bufferSize: 1 }),
     );
 
     const provider$ = combineLatest([

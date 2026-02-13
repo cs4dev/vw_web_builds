@@ -290,9 +290,16 @@ export class VaultFilterComponent implements OnInit, OnDestroy {
       ),
     );
 
-    const addAction = !singleOrgPolicy
-      ? { text: "newOrganization", route: "/create-organization" }
-      : undefined;
+    // Get user's organizations to check if they have any
+    const organizationTree = await firstValueFrom(this.vaultFilterService.organizationTree$);
+    const hasOrganizations = organizationTree.children.some(
+      (child) => child.node.id !== "MyVault" && child.node.id !== "AllVaults",
+    );
+
+    const addAction =
+      !singleOrgPolicy && !hasOrganizations
+        ? { text: "newOrganization", route: "/create-organization" }
+        : undefined;
 
     const orgFilterSection: VaultFilterSection = {
       data$: this.vaultFilterService.organizationTree$,

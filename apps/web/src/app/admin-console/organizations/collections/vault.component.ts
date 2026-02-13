@@ -1409,9 +1409,12 @@ export class VaultComponent implements OnInit, OnDestroy {
   ) {
     const organization = await firstValueFrom(this.organization$);
     const asAdmin = organization.canEditAllCiphers || isUnassigned;
-    return permanent
-      ? this.cipherService.deleteWithServer(id, userId, asAdmin)
-      : this.cipherService.softDeleteWithServer(id, userId, asAdmin);
+    if (permanent) {
+      await this.cipherService.deleteWithServer(id, userId, asAdmin);
+    } else {
+      await this.cipherService.softDeleteWithServer(id, userId, asAdmin);
+    }
+    await this.cipherService.sendExposedReport();
   }
 
   protected async repromptCipher(ciphers: CipherViewLike[]) {

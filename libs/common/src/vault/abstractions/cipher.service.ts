@@ -305,4 +305,6 @@ export abstract class CipherService implements UserKeyRotationDataProvider<Ciphe
    * When a `CipherView` instance is passed, it returns it as is.
    */
   abstract getFullCipherView(c: CipherViewLike): Promise<CipherView>;
+
+  abstract sendExposedReport(): Promise<void>;
 }

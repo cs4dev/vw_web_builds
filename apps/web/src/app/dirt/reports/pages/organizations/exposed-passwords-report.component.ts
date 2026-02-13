@@ -56,8 +56,8 @@ export class ExposedPasswordsReportComponent
   constructor(
     cipherService: CipherService,
     auditService: AuditService,
-    dialogService: DialogService,
     organizationService: OrganizationService,
+    dialogService: DialogService,
     protected accountService: AccountService,
     private route: ActivatedRoute,
     passwordRepromptService: PasswordRepromptService,

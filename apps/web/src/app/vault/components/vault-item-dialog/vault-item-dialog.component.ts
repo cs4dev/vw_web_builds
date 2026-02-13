@@ -724,6 +724,7 @@ export class VaultItemDialogComponent implements OnInit, OnDestroy {
     } else {
       await this.cipherService.softDeleteWithServer(this.cipher.id, activeUserId, asAdmin);
     }
+    await this.cipherService.sendExposedReport();
   }
 
   /**

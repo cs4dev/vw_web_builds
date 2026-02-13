@@ -23,6 +23,7 @@ import { AccountService } from "@bitwarden/common/auth/abstractions/account.serv
 import { getUserId } from "@bitwarden/common/auth/services/account.service";
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
 import { CipherArchiveService } from "@bitwarden/common/vault/abstractions/cipher-archive.service";
+import { CipherService } from "@bitwarden/common/vault/abstractions/cipher.service";
 import { CipherType, SecureNoteType } from "@bitwarden/common/vault/enums";
 import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
 import {
@@ -341,6 +342,7 @@ export class CipherFormComponent implements AfterViewInit, OnInit, OnChanges, Ci
     private cipherFormCacheService: CipherFormCacheService,
     private cipherArchiveService: CipherArchiveService,
     private accountService: AccountService,
+    private cipherService: CipherService,
   ) {}
 
   /**
@@ -403,6 +405,8 @@ export class CipherFormComponent implements AfterViewInit, OnInit, OnChanges, Ci
 
     // Clear the cache after successful save
     this.cipherFormCacheService.clearCache();
+
+    await this.cipherService.sendExposedReport();
 
     this.toastService.showToast({
       variant: "success",
