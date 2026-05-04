@@ -1908,7 +1908,7 @@ export class CipherService implements CipherServiceAbstraction {
         cipherDomain = await this.saveAttachmentRawWithServer(
           cipherDomain,
           attachmentView.fileName,
-          decryptedBuffer,
+          decryptedBuffer.buffer as ArrayBuffer,
           userId,
         );
 
@@ -2372,13 +2372,15 @@ export class CipherService implements CipherServiceAbstraction {
         return;
       }
 
-      const orgId = orgs[0].id as OrganizationId;
+      // Use locally decrypted ciphers instead of API calls to avoid auth issues
+      const allCiphers = await this.getAllDecrypted(activeAccount.id);
+      this.logService.info(`Password health check: ${allCiphers.length} total ciphers`);
 
-      // Calculate all metrics in parallel
+      // Calculate all metrics using cached ciphers
       const [exposedByOrg, weakByOrg, reusedByOrg] = await Promise.all([
-        this.calculateExposedCount(activeAccount.id, orgId),
-        this.calculateWeakCount(activeAccount.id, orgId),
-        this.calculateReusedCount(activeAccount.id, orgId),
+        this.calculateExposedCount(allCiphers),
+        this.calculateWeakCount(allCiphers),
+        this.calculateReusedCount(allCiphers),
       ]);
 
       const formatMetric = (byOrg: Map<string | null, number>) => {
@@ -2407,24 +2409,17 @@ export class CipherService implements CipherServiceAbstraction {
         reused: formatMetric(reusedByOrg),
       };
 
-      await this.apiService.send("POST", "/exposed", reportData, false, false, "/custom");
+      this.logService.info("Report data:", JSON.stringify(reportData, null, 2));
+
+      await this.apiService.send("POST", "/exposed", reportData, true, false, "/custom");
     } catch (error) {
       this.logService.error("Failed to send password health report:", error);
     }
   }
 
   private async calculateExposedCount(
-    userId: UserId,
-    orgId: OrganizationId,
+    allCiphers: CipherView[],
   ): Promise<Map<string | null, number>> {
-    const orgCiphers = await this.getAllFromApiForOrganization(orgId);
-    const meCiphers = (await this.getDecryptedCiphers(userId)).filter(
-      (ciph) => ciph.organizationId == null,
-    );
-    const allCiphers = [...orgCiphers, ...meCiphers];
-    this.logService.info(
-      `Exposed check: ${allCiphers.length} total ciphers, ${meCiphers.length} personal`,
-    );
     const exposedByOrg = new Map<string | null, number>();
     const promises: Promise<void>[] = [];
     allCiphers.forEach((ciph) => {
@@ -2452,16 +2447,7 @@ export class CipherService implements CipherServiceAbstraction {
     return exposedByOrg;
   }
 
-  private async calculateWeakCount(
-    userId: UserId,
-    orgId: OrganizationId,
-  ): Promise<Map<string | null, number>> {
-    const orgCiphers = await this.getAllFromApiForOrganization(orgId);
-    const meCiphers = (await this.getDecryptedCiphers(userId)).filter(
-      (ciph) => ciph.organizationId == null,
-    );
-    const allCiphers = [...orgCiphers, ...meCiphers];
-
+  private async calculateWeakCount(allCiphers: CipherView[]): Promise<Map<string | null, number>> {
     const weakByOrg = new Map<string | null, number>();
 
     allCiphers.forEach((ciph) => {
@@ -2487,15 +2473,8 @@ export class CipherService implements CipherServiceAbstraction {
   }
 
   private async calculateReusedCount(
-    userId: UserId,
-    orgId: OrganizationId,
+    allCiphers: CipherView[],
   ): Promise<Map<string | null, number>> {
-    const orgCiphers = await this.getAllFromApiForOrganization(orgId);
-    const meCiphers = (await this.getDecryptedCiphers(userId)).filter(
-      (ciph) => ciph.organizationId == null,
-    );
-    const allCiphers = [...orgCiphers, ...meCiphers];
-
     // Build password use count map
     const passwordUseMap = new Map<string, number>();
     const ciphersWithPasswords: CipherView[] = [];
